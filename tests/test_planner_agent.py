@@ -255,6 +255,28 @@ class GrantBoardMemoToolTests(unittest.TestCase):
         self.assertIn("79.1%", md)
         self.assertIn("FCC BSL counts are [Modeled]", md)
 
+    def test_includes_live_model_eval_metrics_when_supplied(self) -> None:
+        payload = _sample_allocation_payload()
+        eval_payload = {
+            "status": "ok",
+            "model_fqn": "demo.a4i_telehealth.checkup_gap_model",
+            "evaluation_metrics": [{"r2_score": 0.2468, "mean_absolute_error": 1.05}],
+            "global_feature_importances": [{"feature": "no_device_share", "attribution": 0.31}],
+            "leakage_and_bias_audit": {
+                "leakage_free": True,
+                "note": "Excluded target and audit_* columns.",
+            },
+        }
+        result = format_grant_board_memo(
+            allocation_json=json.dumps(payload),
+            model_eval_json=json.dumps(eval_payload),
+        )
+        self.assertEqual(result["status"], "ok")
+        md = result["memo_markdown"]
+        self.assertIn("r2_score=0.2468", md)
+        self.assertIn("`no_device_share` (+0.3100)", md)
+        self.assertIn("PASS (leakage-free)", md)
+
     def test_rejects_malformed_json(self) -> None:
         result = format_grant_board_memo(allocation_json="{not valid json")
         self.assertEqual(result["status"], "error")
