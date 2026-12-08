@@ -214,380 +214,363 @@ with kpi4:
 st.markdown("---")
 
 # --- MAIN TABBED INTERFACE ---
-tab_map, tab_agent, tab_audit = st.tabs([
-    "Spatial Triage & Simulator",
-    "ADK Planning Agent & Board Memo",
+tab_triage, tab_audit = st.tabs([
+    "Spatial Triage & ADK Planning Agent",
     "Model Health & Equity Audit"
 ])
 
 # ==========================================
-# TAB 1: SPATIAL TRIAGE & MAP EXPLORER
+# TAB 1: INTEGRATED SPATIAL TRIAGE & ADK AGENT
 # ==========================================
-with tab_map:
-    st.subheader("Spatial Triage & Facility Closure Shock Map")
+with tab_triage:
+    col_map, col_agent = st.columns([1, 1], gap="large")
 
-    if agent_funded_tracts:
-        runner_name = getattr(runner, "agent_name", "deltacare_planner")
-        st.info(
-            f"**Active Agent Plan Orchestrated:** Root Agent `{runner_name}` prioritized "
-            f"**{len(agent_funded_tracts)} tracts** based on BigQuery ML barrier attributions."
-        )
-        col_mode, col_btn = st.columns([4, 1])
-        with col_mode:
-            selected_mode = st.radio(
-                "Map Display Layer:",
-                options=["Active Agent Allocation", "Manual Scenario Filters"],
-                index=0 if is_agent_mode else 1,
-                horizontal=True,
-                key="map_display_layer_radio",
-                help="Toggle between the Root Agent's optimized knapsack allocation and manual scenario filters."
+    with col_map:
+        st.subheader("Spatial Triage & Facility Closure Shock Map")
+
+        if agent_funded_tracts:
+            runner_name = getattr(runner, "agent_name", "deltacare_planner")
+            st.info(
+                f"**Active Agent Plan Orchestrated:** Root Agent `{runner_name}` prioritized "
+                f"**{len(agent_funded_tracts)} tracts** based on BigQuery ML barrier attributions."
             )
-            desired_mode = "agent" if selected_mode == "Active Agent Allocation" else "manual"
-            if desired_mode != st.session_state.view_mode:
-                st.session_state.view_mode = desired_mode
-                st.rerun()
-        with col_btn:
-            if st.button("Reset to Manual", help="Clear agent plan and return to manual sidebar controls"):
-                session_service.clear_active_plan(st.session_state.session_id)
-                st.session_state.view_mode = "manual"
-                st.rerun()
-    
-    # Format layer-specific HTML tooltips
-    def _make_closure_tooltip(row):
-        name = row.get("name", "Closed Facility")
-        county = row.get("county", "")
-        ftype = row.get("type", "Hospital / Clinic")
-        year = row.get("year", "")
-        year_str = f" ({year})" if year else ""
-        return (
-            f"<b style='color: #ef4444;'>[CLOSED FACILITY]</b><br/>"
-            f"<b>Name:</b> {name}{year_str}<br/>"
-            f"<b>Type:</b> {ftype}<br/>"
-            f"<b>County:</b> {county}"
-        )
-
-    def _make_safety_net_tooltip(row):
-        name = row.get("name", "Safety-Net Clinic")
-        county = row.get("county", "")
-        ftype = row.get("type", "FQHC / Rural Health Clinic")
-        return (
-            f"<b style='color: #22c55e;'>[ACTIVE SAFETY-NET]</b><br/>"
-            f"<b>Name:</b> {name}<br/>"
-            f"<b>Type:</b> {ftype}<br/>"
-            f"<b>County:</b> {county}"
-        )
-
-    def _make_tract_tooltip(row):
-        geoid = row.get("census_tract_geoid", "")
-        county = row.get("county_name", "")
-        context = row.get("rural_urban_context", "Rural")
-        gap = f"{row.get('predicted_checkup_gap_pct_pts', 0):.2f}"
-        dist_closure = f"{row.get('nearest_closure_km', 0):.1f}"
-        dist_sn = f"{row.get('nearest_safety_net_km', 0):.1f}"
-        interv = row.get("assigned_intervention", "")
-        reason = row.get("triage_reason", "")
-        drivers = row.get("top_drivers", "")
-        return (
-            f"<b style='color: #38bdf8;'>[CENSUS TRACT]</b> {geoid}<br/>"
-            f"<b>County:</b> {county} ({context})<br/>"
-            f"<b>Predicted Gap:</b> +{gap}% pts<br/>"
-            f"<b>Nearest Closure:</b> {dist_closure} km | <b>Safety Net:</b> {dist_sn} km<br/>"
-            f"<b>Intervention:</b> {interv}<br/>"
-            f"<b>Rationale:</b> {reason}<br/>"
-            f"<b>ML Drivers:</b> {drivers}"
-        )
-
-    closures_plot_df = closures_df.copy()
-    closures_plot_df["tooltip_html"] = closures_plot_df.apply(_make_closure_tooltip, axis=1)
-
-    safety_nets_plot_df = safety_nets_df.copy()
-    safety_nets_plot_df["tooltip_html"] = safety_nets_plot_df.apply(_make_safety_net_tooltip, axis=1)
-
-    filtered_tracts["tooltip_html"] = filtered_tracts.apply(_make_tract_tooltip, axis=1)
-
-    # Layer 1: Closed facilities (Red pins with halo)
-    closure_layer = pdk.Layer(
-        "ScatterplotLayer",
-        data=closures_plot_df,
-        get_position=["lon", "lat"],
-        get_radius=2200,
-        get_fill_color=[220, 38, 38, 220],
-        get_line_color=[255, 255, 255],
-        line_width_min_pixels=1.5,
-        pickable=True,
-        auto_highlight=True,
-    )
-
-    # Layer 2: Dynamic Closure Impact Buffers
-    closure_buffer_layer = pdk.Layer(
-        "ScatterplotLayer",
-        data=closures_plot_df,
-        get_position=["lon", "lat"],
-        get_radius=closure_radius_km * 1000,
-        get_fill_color=[239, 68, 68, 18],
-        get_line_color=[239, 68, 68, 80],
-        line_width_min_pixels=1,
-        pickable=False,
-    )
-
-    # Layer 3: Active Safety Net Clinics (Green pins)
-    safety_net_layer = pdk.Layer(
-        "ScatterplotLayer",
-        data=safety_nets_plot_df,
-        get_position=["lon", "lat"],
-        get_radius=1800,
-        get_fill_color=[34, 197, 94, 220],
-        get_line_color=[255, 255, 255],
-        line_width_min_pixels=1.5,
-        pickable=True,
-        auto_highlight=True,
-    )
-
-    # Layer 4: Filtered Census Tracts
-    tract_layer = pdk.Layer(
-        "ScatterplotLayer",
-        data=filtered_tracts,
-        get_position=["lon", "lat"],
-        get_radius="radius",
-        get_fill_color="color",
-        get_line_color=[255, 255, 255],
-        line_width_min_pixels=1,
-        pickable=True,
-        auto_highlight=True,
-    )
-
-    initial_view_state = pdk.ViewState(
-        latitude=33.50,
-        longitude=-90.55,
-        zoom=7.8,
-        pitch=25,
-    )
-
-    tooltip = {
-        "html": "{tooltip_html}",
-        "style": {
-            "backgroundColor": "#1e293b",
-            "color": "#f8fafc",
-            "borderRadius": "6px",
-            "boxShadow": "0 4px 6px -1px rgba(0,0,0,0.3)",
-            "fontSize": "12px",
-            "padding": "8px 12px",
-            "lineHeight": "1.4",
-        }
-    }
-
-    r = pdk.Deck(
-        layers=[closure_buffer_layer, closure_layer, safety_net_layer, tract_layer],
-        initial_view_state=initial_view_state,
-        tooltip=tooltip,
-        map_provider="carto",
-        map_style=pdk.map_styles.CARTO_ROAD,
-    )
-
-    st.pydeck_chart(r)
-
-    # Map Legend
-    st.markdown("""
-    <div style="display: flex; gap: 20px; flex-wrap: wrap; background-color: #f1f5f9; padding: 10px 16px; border-radius: 8px; font-size: 13px;">
-        <span><b style="color: #dc2626;">[Closed]</b> <b>Closed Facility (10-Yr)</b></span>
-        <span><b style="color: #16a34a;">[Safety-Net]</b> <b>Active Safety-Net (FQHC)</b></span>
-        <span style="color: #ea580c;"><b>[Van]</b> <b>Mobile Health Clinic Van</b></span>
-        <span style="color: #2563eb;"><b>[Kiosk]</b> <b>Fixed Telehealth Kiosk</b></span>
-        <span style="color: #9333ea;"><b>[Tablet]</b> <b>Cellular Tablet Lending Kit</b></span>
-        <span style="color: #0d9488;"><b>[Broadband]</b> <b>Wireline Broadband Subsidy</b></span>
-    </div>
-    """, unsafe_allow_html=True)
-
-    st.markdown("---")
-
-    # Table Inspection
-    st.subheader("Prioritized Census Tracts & Attributions")
-    if not filtered_tracts.empty:
-        display_df = filtered_tracts[[
-            "census_tract_geoid", "county_name", "rural_urban_context",
-            "predicted_checkup_gap_pct_pts", "dist_to_closed_hospital_km", "nearest_safety_net_km",
-            "assigned_intervention", "triage_reason", "top_drivers"
-        ]].rename(columns={
-            "census_tract_geoid": "Tract GEOID",
-            "county_name": "County",
-            "rural_urban_context": "Context",
-            "predicted_checkup_gap_pct_pts": "Predicted Gap (pts)",
-            "dist_to_closed_hospital_km": "Closure Dist (km)",
-            "nearest_safety_net_km": "Safety Net Dist (km)",
-            "assigned_intervention": "Assigned Intervention",
-            "triage_reason": "Triage Rationale",
-            "top_drivers": "Top ML Drivers (ML.EXPLAIN_PREDICT)"
-        })
-        
-        st.dataframe(
-            display_df,
-            use_container_width=True,
-            hide_index=True,
-            column_config={
-                "Predicted Gap (pts)": st.column_config.ProgressColumn(
-                    "Predicted Gap (pts)",
-                    format="+%.1f pts",
-                    min_value=0.0,
-                    max_value=6.0,
-                ),
-                "Closure Dist (km)": st.column_config.NumberColumn(
-                    "Closure Dist (km)",
-                    format="%.1f km",
-                ),
-                "Safety Net Dist (km)": st.column_config.NumberColumn(
-                    "Safety Net Dist (km)",
-                    format="%.1f km",
-                ),
-            }
-        )
-
-        # Bidirectional Action: Query Root Agent regarding any prioritized tract
-        geoid_options = display_df["Tract GEOID"].tolist()
-        if geoid_options:
-            st.markdown("##### Query Root Agent on Specific Tract")
-            q_col1, q_col2 = st.columns([3, 1])
-            with q_col1:
-                selected_geoid = st.selectbox(
-                    "Select tract to analyze with ADK Root Agent:",
-                    options=geoid_options,
-                    label_visibility="collapsed",
-                    key="tract_query_select"
+            col_mode, col_btn = st.columns([3, 1])
+            with col_mode:
+                selected_mode = st.radio(
+                    "Map Display Layer:",
+                    options=["Active Agent Allocation", "Manual Scenario Filters"],
+                    index=0 if is_agent_mode else 1,
+                    horizontal=True,
+                    key="map_display_layer_radio",
+                    help="Toggle between the Root Agent's optimized knapsack allocation and manual scenario filters."
                 )
-            with q_col2:
-                if st.button("Ask Agent About Tract", use_container_width=True):
-                    st.session_state.pending_prompt = f"Why was census tract {selected_geoid} prioritized and what are its key ML barrier drivers?"
+                desired_mode = "agent" if selected_mode == "Active Agent Allocation" else "manual"
+                if desired_mode != st.session_state.view_mode:
+                    st.session_state.view_mode = desired_mode
                     st.rerun()
-    else:
-        st.warning("No tracts match the selected filter combination. Adjust the sidebar sliders or filters above.")
+            with col_btn:
+                if st.button("Reset to Manual", help="Clear agent plan and return to manual sidebar controls"):
+                    session_service.clear_active_plan(st.session_state.session_id)
+                    st.session_state.view_mode = "manual"
+                    st.rerun()
+        
+        # Format layer-specific plaintext tooltips
+        def _make_closure_tooltip(row):
+            name = row.get("name", "Closed Facility")
+            county = row.get("county", "")
+            ftype = row.get("type", "Hospital / Clinic")
+            year = row.get("year", "")
+            year_str = f" ({year})" if year else ""
+            return f"[Closed Facility]\nName: {name}{year_str}\nType: {ftype}\nCounty: {county}"
 
-# ==========================================
-# TAB 2: ADK PLANNING AGENT & BOARD MEMO
-# ==========================================
-with tab_agent:
-    # Header with Reset Session Button
-    agent_header_col, reset_col = st.columns([5, 1])
-    with agent_header_col:
-        st.subheader("Conversational ADK Policy Agent")
-        is_live = getattr(runner, "is_live", False)
-        runner_name = getattr(runner, "agent_name", "deltacare_planner")
-        mode_label = "[Live] ADK Root Agent" if is_live else "[Mock] In-Process Multi-Agent Mockup"
-        st.caption(f"{mode_label} | Root Orchestrator: `{runner_name}` | Session: `{st.session_state.session_id[:8]}...`")
-    with reset_col:
-        if st.button("Reset", help="Clear conversation history and start a new session"):
-            session_service.reset_session(st.session_state.session_id)
-            st.rerun()
+        def _make_safety_net_tooltip(row):
+            name = row.get("name", "Safety-Net Clinic")
+            county = row.get("county", "")
+            ftype = row.get("type", "FQHC / Safety-Net Clinic")
+            return f"[Active Safety-Net]\nName: {name}\nType: {ftype}\nCounty: {county}"
 
-    # Live Dashboard Context Sync Indicator
-    st.info(
-        f"**Active Dashboard Context:** Counties: `{', '.join(selected_counties)}` | "
-        f"Closure Radius: `{closure_radius_km} km` | "
-        f"Budget: `${total_budget:,.0f}` | "
-        f"Closures Tracked: `18 facilities`"
-    )
-
-    # Quick-Prompt Action Chips (Matching Strategy)
-    st.markdown("**Quick Scenario Prompts:**")
-    chip_col1, chip_col2, chip_col3, chip_col4 = st.columns(4)
-    
-    prompt_to_run = None
-    with chip_col1:
-        if st.button("Bolivar Tract 28011950200", help="Why this tract receives a Mobile Van instead of Tablet Kits", use_container_width=True):
-            prompt_to_run = "Why does Bolivar Tract 28011950200 get a mobile van instead of tablet kits?"
-    with chip_col2:
-        if st.button("Greenwood 25km Shock", help="Identify Double-Jeopardy tracts within 25km of Greenwood Leflore Hospital", use_container_width=True):
-            prompt_to_run = "Which tracts within 25km of Greenwood Leflore Hospital face double jeopardy?"
-    with chip_col3:
-        if st.button("Executive Board Packet", help="Draft the executive grant board packet and voting memorandum", use_container_width=True):
-            prompt_to_run = "Draft the executive grant board packet."
-    with chip_col4:
-        if st.button("$1.8M Allocation Brief", help="Generate regional resource allocation brief for $1.8M grant", use_container_width=True):
-            prompt_to_run = "Generate regional resource allocation brief for $1.8M grant"
-
-    # Pending prompt from Tab 1 tract selection
-    if "pending_prompt" in st.session_state and st.session_state.pending_prompt:
-        prompt_to_run = st.session_state.pending_prompt
-        st.session_state.pending_prompt = None
-
-    # Chat input
-    user_query = st.chat_input("Ask about tract priorities, ML attributions, or board voting memos...")
-    if user_query:
-        prompt_to_run = user_query
-
-    # Execute query through cached Runner if prompt triggered
-    if prompt_to_run:
-        with st.spinner("Executing turn via Root Agent and dispatching to sub-agents..."):
-            ui_context = {
-                "selected_counties": selected_counties,
-                "closure_radius_km": closure_radius_km,
-                "total_budget_usd": total_budget,
-                "selected_interventions": selected_interventions,
-            }
-            res = runner.run(
-                session_id=st.session_state.session_id,
-                prompt=prompt_to_run,
-                ui_context=ui_context,
+        def _make_tract_tooltip(row):
+            geoid = row.get("census_tract_geoid", "")
+            county = row.get("county_name", "")
+            context = row.get("rural_urban_context", "Rural")
+            gap = f"{row.get('predicted_checkup_gap_pct_pts', 0):.2f}"
+            dist_closure = f"{row.get('nearest_closure_km', 0):.1f}"
+            dist_sn = f"{row.get('nearest_safety_net_km', 0):.1f}"
+            interv = row.get("assigned_intervention", "")
+            reason = row.get("triage_reason", "")
+            drivers = row.get("top_drivers", "")
+            return (
+                f"Census Tract: {geoid}\n"
+                f"County: {county} ({context})\n"
+                f"Predicted Gap: +{gap}% pts\n"
+                f"Nearest Closure: {dist_closure} km | Safety Net: {dist_sn} km\n"
+                f"Assigned Intervention: {interv}\n"
+                f"Rationale: {reason}\n"
+                f"Top ML Drivers: {drivers}"
             )
-            if res.get("cards") or res.get("allocation"):
-                st.session_state.view_mode = "agent"
-            st.rerun()
 
-    # Render Conversation Feed from SessionService
-    chat_history = session_service.get_or_create_session(st.session_state.session_id)
-    for msg in chat_history:
-        if msg["role"] == "user":
-            with st.chat_message("user"):
-                st.markdown(f"**Query:** {msg['narrative']}")
+        closures_plot_df = closures_df.copy()
+        closures_plot_df["tooltip_text"] = closures_plot_df.apply(_make_closure_tooltip, axis=1)
+
+        safety_nets_plot_df = safety_nets_df.copy()
+        safety_nets_plot_df["tooltip_text"] = safety_nets_plot_df.apply(_make_safety_net_tooltip, axis=1)
+
+        filtered_tracts["tooltip_text"] = filtered_tracts.apply(_make_tract_tooltip, axis=1)
+
+        # Layer 1: Closed facilities (Red pins with halo)
+        closure_layer = pdk.Layer(
+            "ScatterplotLayer",
+            data=closures_plot_df,
+            get_position=["lon", "lat"],
+            get_radius=2200,
+            get_fill_color=[220, 38, 38, 220],
+            get_line_color=[255, 255, 255],
+            line_width_min_pixels=1.5,
+            pickable=True,
+            auto_highlight=True,
+        )
+
+        # Layer 2: Dynamic Closure Impact Buffers
+        closure_buffer_layer = pdk.Layer(
+            "ScatterplotLayer",
+            data=closures_plot_df,
+            get_position=["lon", "lat"],
+            get_radius=closure_radius_km * 1000,
+            get_fill_color=[239, 68, 68, 18],
+            get_line_color=[239, 68, 68, 80],
+            line_width_min_pixels=1,
+            pickable=False,
+        )
+
+        # Layer 3: Active Safety Net Clinics (Green pins)
+        safety_net_layer = pdk.Layer(
+            "ScatterplotLayer",
+            data=safety_nets_plot_df,
+            get_position=["lon", "lat"],
+            get_radius=1800,
+            get_fill_color=[34, 197, 94, 220],
+            get_line_color=[255, 255, 255],
+            line_width_min_pixels=1.5,
+            pickable=True,
+            auto_highlight=True,
+        )
+
+        # Layer 4: Filtered Census Tracts
+        tract_layer = pdk.Layer(
+            "ScatterplotLayer",
+            data=filtered_tracts,
+            get_position=["lon", "lat"],
+            get_radius="radius",
+            get_fill_color="color",
+            get_line_color=[255, 255, 255],
+            line_width_min_pixels=1,
+            pickable=True,
+            auto_highlight=True,
+        )
+
+        initial_view_state = pdk.ViewState(
+            latitude=33.50,
+            longitude=-90.55,
+            zoom=7.6,
+            pitch=25,
+        )
+
+        tooltip = {
+            "text": "{tooltip_text}"
+        }
+
+        r = pdk.Deck(
+            layers=[closure_buffer_layer, closure_layer, safety_net_layer, tract_layer],
+            initial_view_state=initial_view_state,
+            tooltip=tooltip,
+            map_provider="carto",
+            map_style=pdk.map_styles.CARTO_ROAD,
+        )
+
+        st.pydeck_chart(r, use_container_width=True)
+
+        # Map Legend
+        st.markdown("""
+        <div style="display: flex; gap: 12px; flex-wrap: wrap; background-color: #f1f5f9; padding: 8px 12px; border-radius: 6px; font-size: 12px;">
+            <span><b style="color: #dc2626;">[Closed]</b> <b>Facility Closure (10-Yr)</b></span>
+            <span><b style="color: #16a34a;">[Safety-Net]</b> <b>FQHC Clinic</b></span>
+            <span style="color: #ea580c;"><b>[Van]</b> <b>Mobile Van</b></span>
+            <span style="color: #2563eb;"><b>[Kiosk]</b> <b>Kiosk</b></span>
+            <span style="color: #9333ea;"><b>[Tablet]</b> <b>Tablet Kit</b></span>
+            <span style="color: #0d9488;"><b>[Broadband]</b> <b>Wireline Subsidy</b></span>
+        </div>
+        """, unsafe_allow_html=True)
+
+        st.markdown("---")
+
+        # Table Inspection
+        st.subheader("Prioritized Census Tracts & Attributions")
+        if not filtered_tracts.empty:
+            display_df = filtered_tracts[[
+                "census_tract_geoid", "county_name", "rural_urban_context",
+                "predicted_checkup_gap_pct_pts", "dist_to_closed_hospital_km", "nearest_safety_net_km",
+                "assigned_intervention", "triage_reason", "top_drivers"
+            ]].rename(columns={
+                "census_tract_geoid": "Tract GEOID",
+                "county_name": "County",
+                "rural_urban_context": "Context",
+                "predicted_checkup_gap_pct_pts": "Predicted Gap (pts)",
+                "dist_to_closed_hospital_km": "Closure Dist (km)",
+                "nearest_safety_net_km": "Safety Net Dist (km)",
+                "assigned_intervention": "Assigned Intervention",
+                "triage_reason": "Triage Rationale",
+                "top_drivers": "Top ML Drivers (ML.EXPLAIN_PREDICT)"
+            })
+            
+            st.dataframe(
+                display_df,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "Predicted Gap (pts)": st.column_config.ProgressColumn(
+                        "Predicted Gap (pts)",
+                        format="+%.1f pts",
+                        min_value=0.0,
+                        max_value=6.0,
+                    ),
+                    "Closure Dist (km)": st.column_config.NumberColumn(
+                        "Closure Dist (km)",
+                        format="%.1f km",
+                    ),
+                    "Safety Net Dist (km)": st.column_config.NumberColumn(
+                        "Safety Net Dist (km)",
+                        format="%.1f km",
+                    ),
+                }
+            )
+
+            # Bidirectional Action: Query Root Agent regarding any prioritized tract
+            geoid_options = display_df["Tract GEOID"].tolist()
+            if geoid_options:
+                st.markdown("##### Query Root Agent on Specific Tract")
+                q_col1, q_col2 = st.columns([3, 1])
+                with q_col1:
+                    selected_geoid = st.selectbox(
+                        "Select tract to analyze with ADK Root Agent:",
+                        options=geoid_options,
+                        label_visibility="collapsed",
+                        key="tract_query_select"
+                    )
+                with q_col2:
+                    if st.button("Ask Agent", use_container_width=True):
+                        st.session_state.pending_prompt = f"Why was census tract {selected_geoid} prioritized and what are its key ML barrier drivers?"
+                        st.rerun()
         else:
-            with st.chat_message("assistant"):
-                # Thinking process container
-                if msg["thinking"]:
-                    with st.status("Agent Reasoning & Sub-Agent Orchestration Pipeline", expanded=False):
-                        for step in msg["thinking"]:
-                            st.write(step)
+            st.warning("No tracts match the selected filter combination. Adjust the sidebar sliders or filters above.")
 
-                # Narrative
-                st.markdown(msg["narrative"])
+    with col_agent:
+        # Header with Reset Session Button
+        agent_header_col, reset_col = st.columns([4, 1])
+        with agent_header_col:
+            st.subheader("Conversational ADK Policy Agent")
+            is_live = getattr(runner, "is_live", False)
+            runner_name = getattr(runner, "agent_name", "deltacare_planner")
+            mode_label = "[Live] ADK Root Agent" if is_live else "[Mock] In-Process Multi-Agent Mockup"
+            st.caption(f"{mode_label} | Orchestrator: `{runner_name}` | Session: `{st.session_state.session_id[:8]}...`")
+        with reset_col:
+            if st.button("Reset", help="Clear conversation history and start a new session"):
+                session_service.reset_session(st.session_state.session_id)
+                st.rerun()
 
-                # Structured Explanation Cards
-                if msg["cards"]:
-                    st.info(
-                        f"**Plan Synchronized:** Root Agent prioritized **{len(msg['cards'])} tracts**. "
-                        "These are dynamically rendered on the Spatial Triage Map in Tab 1."
-                    )
-                    st.markdown("#### Prioritized Tract Attributions (ML.EXPLAIN_PREDICT)")
-                    for card in msg["cards"]:
-                        with st.container(border=True):
-                            head_col, gap_col = st.columns([3, 1])
-                            with head_col:
-                                st.markdown(f"### Tract `{card['geoid']}` — {card['county']} County")
-                                st.caption(f"Context: {card['context']} | Nearest Closure: {card['nearest_closure']} | Safety Net: {card['nearest_safety_net']}")
-                            with gap_col:
-                                st.metric("Predicted Gap", f"+{card['gap_pts']}% pts")
+        # Live Dashboard Context Sync Indicator
+        with st.expander("Active Dashboard Context (Synced)", expanded=False):
+            st.markdown(f"""
+            - **Target Counties:** `{', '.join(selected_counties)}`
+            - **Closure Impact Radius:** `{closure_radius_km} km`
+            - **Total Available Budget:** `${total_budget:,.0f}`
+            - **Budget Spent:** `${total_allocated:,.0f}` ({budget_pct:.1f}%)
+            - **Remaining Budget:** `${remaining_budget:,.0f}`
+            - **Tracts in Filter:** `{len(filtered_tracts)} tracts`
+            """)
 
-                            st.markdown(f"**Recommended Intervention:** `{card['intervention']}`")
-                            st.write(f"*{card['recommendation']}*")
+        # Quick-Prompt Action Chips
+        st.markdown("**Quick Scenario Prompts:**")
+        chip_col1, chip_col2 = st.columns(2)
+        
+        prompt_to_run = None
+        with chip_col1:
+            if st.button("Bolivar Tract 28011950200", help="Why this tract receives a Mobile Van instead of Tablet Kits", use_container_width=True):
+                prompt_to_run = "Why does Bolivar Tract 28011950200 get a mobile van instead of tablet kits?"
+            if st.button("Greenwood 25km Shock", help="Identify Double-Jeopardy tracts within 25km of Greenwood Leflore Hospital", use_container_width=True):
+                prompt_to_run = "Which tracts within 25km of Greenwood Leflore Hospital face double jeopardy?"
+        with chip_col2:
+            if st.button("Executive Board Packet", help="Draft the executive grant board packet and voting memorandum", use_container_width=True):
+                prompt_to_run = "Draft the executive grant board packet."
+            if st.button("$1.8M Allocation Brief", help="Generate regional resource allocation brief for $1.8M grant", use_container_width=True):
+                prompt_to_run = "Generate regional resource allocation brief for $1.8M grant"
 
-                            # Driver Attributions
-                            st.markdown("**Top Positive Barrier Drivers:**")
-                            driver_cols = st.columns(len(card["drivers"]))
-                            for idx, driver in enumerate(card["drivers"]):
-                                with driver_cols[idx]:
-                                    st.info(f"**{driver['feature']}**\n\nAttribution: `{driver['weight']}`\n\n*{driver['detail']}*")
+        # Pending prompt from tract selection
+        if "pending_prompt" in st.session_state and st.session_state.pending_prompt:
+            prompt_to_run = st.session_state.pending_prompt
+            st.session_state.pending_prompt = None
 
-                # Grant Board Justification Memo
-                if msg["board_memo"]:
-                    st.markdown("---")
-                    st.markdown("### Drafted Board Justification Memo")
-                    with st.expander("Preview Complete Board Memorandum", expanded=True):
-                        st.markdown(msg["board_memo"])
-                    
-                    st.download_button(
-                        label="Download Official Board Memo (.md)",
-                        data=msg["board_memo"],
-                        file_name="DeltaCare_Mississippi_Board_Memo.md",
-                        mime="text/markdown",
-                        key=f"dl_memo_{abs(hash(msg['board_memo']))}"
-                    )
+        # Chat input
+        user_query = st.chat_input("Ask about tract priorities, ML attributions, or board voting memos...")
+        if user_query:
+            prompt_to_run = user_query
+
+        # Execute query through cached Runner if prompt triggered
+        if prompt_to_run:
+            with st.spinner("Executing turn via Root Agent and dispatching to sub-agents..."):
+                ui_context = {
+                    "selected_counties": selected_counties,
+                    "closure_radius_km": closure_radius_km,
+                    "total_budget_usd": total_budget,
+                    "selected_interventions": selected_interventions,
+                }
+                res = runner.run(
+                    session_id=st.session_state.session_id,
+                    prompt=prompt_to_run,
+                    ui_context=ui_context,
+                )
+                if res.get("cards") or res.get("allocation"):
+                    st.session_state.view_mode = "agent"
+                st.rerun()
+
+        # Render Conversation Feed inside a scrollable container
+        chat_container = st.container(height=560)
+        with chat_container:
+            chat_history = session_service.get_or_create_session(st.session_state.session_id)
+            for msg in chat_history:
+                if msg["role"] == "user":
+                    with st.chat_message("user"):
+                        st.markdown(f"**Query:** {msg['narrative']}")
+                else:
+                    with st.chat_message("assistant"):
+                        # Thinking process container
+                        if msg["thinking"]:
+                            with st.status("Agent Reasoning & Sub-Agent Orchestration Pipeline", expanded=False):
+                                for step in msg["thinking"]:
+                                    st.write(step)
+
+                        # Narrative
+                        st.markdown(msg["narrative"])
+
+                        # Structured Explanation Cards
+                        if msg["cards"]:
+                            st.info(
+                                f"**Plan Synchronized:** Root Agent prioritized **{len(msg['cards'])} tracts**. "
+                                "These are dynamically rendered on the Spatial Triage Map."
+                            )
+                            st.markdown("#### Prioritized Tract Attributions (ML.EXPLAIN_PREDICT)")
+                            for card in msg["cards"]:
+                                with st.container(border=True):
+                                    head_col, gap_col = st.columns([3, 1])
+                                    with head_col:
+                                        st.markdown(f"### Tract `{card['geoid']}` — {card['county']} County")
+                                        st.caption(f"Context: {card['context']} | Nearest Closure: {card['nearest_closure']} | Safety Net: {card['nearest_safety_net']}")
+                                    with gap_col:
+                                        st.metric("Predicted Gap", f"+{card['gap_pts']}% pts")
+
+                                    st.markdown(f"**Recommended Intervention:** `{card['intervention']}`")
+                                    st.write(f"*{card['recommendation']}*")
+
+                                    # Driver Attributions
+                                    st.markdown("**Top Positive Barrier Drivers:**")
+                                    driver_cols = st.columns(len(card["drivers"]))
+                                    for idx, driver in enumerate(card["drivers"]):
+                                        with driver_cols[idx]:
+                                            st.info(f"**{driver['feature']}**\n\nAttribution: `{driver['weight']}`\n\n*{driver['detail']}*")
+
+                        # Grant Board Justification Memo
+                        if msg["board_memo"]:
+                            st.markdown("---")
+                            st.markdown("### Drafted Board Justification Memo")
+                            with st.expander("Preview Complete Board Memorandum", expanded=True):
+                                st.markdown(msg["board_memo"])
+                            
+                            st.download_button(
+                                label="Download Official Board Memo (.md)",
+                                data=msg["board_memo"],
+                                file_name="DeltaCare_Mississippi_Board_Memo.md",
+                                mime="text/markdown",
+                                key=f"dl_memo_{abs(hash(msg['board_memo']))}"
+                            )
 
 # ==========================================
 # TAB 3: MODEL HEALTH & POST-OUTPUT EQUITY AUDIT
