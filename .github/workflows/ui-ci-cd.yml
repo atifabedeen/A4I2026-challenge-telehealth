@@ -100,7 +100,7 @@ jobs:
             --source app \
             --region ${{ env.REGION }} \
             --allow-unauthenticated \
-            --set-env-vars="GOOGLE_GENAI_USE_VERTEXAI=True,GOOGLE_CLOUD_PROJECT=${{ env.PROJECT_ID }},GOOGLE_CLOUD_LOCATION=us-central1,AGENT_MODE=auto" \
+            --set-env-vars="GOOGLE_GENAI_USE_VERTEXAI=True,GOOGLE_CLOUD_PROJECT=${{ env.PROJECT_ID }},GOOGLE_CLOUD_LOCATION=global,AGENT_MODE=auto,AGENT_MODEL=gemini-3.8-flash" \
             --quiet
 
       - name: "Verify Live Service URL"
