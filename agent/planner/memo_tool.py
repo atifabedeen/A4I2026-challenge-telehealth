@@ -12,6 +12,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .config import PlannerConfig
+from .model_eval_tool import get_model_evaluation
+
 
 INTERVENTION_DISPLAY_NAMES: dict[str, str] = {
     "mobile_clinic_van": "Mobile Health Clinic Van",
@@ -54,17 +57,50 @@ def _format_top_drivers(attributions: list[dict[str, Any]]) -> str:
     return "; ".join(parts)
 
 
+def _parse_json_or_dict(raw: Any) -> dict[str, Any] | None:
+    if not raw:
+        return None
+    if isinstance(raw, dict):
+        return raw
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else None
+    except (TypeError, json.JSONDecodeError):
+        return None
+
+
+def _resolve_model_eval(
+    model_eval_json: Any,
+    bqml_model_fqn: str,
+) -> dict[str, Any] | None:
+    """Use supplied model evaluation JSON or query live `get_model_evaluation`."""
+    parsed = _parse_json_or_dict(model_eval_json)
+    if parsed and parsed.get("status") == "ok":
+        return parsed
+    model_name = bqml_model_fqn.rsplit(".", 1)[-1] or "checkup_gap_model"
+    try:
+        live = get_model_evaluation(model_name=model_name)
+        if isinstance(live, dict) and live.get("status") == "ok":
+            return live
+    except Exception:
+        return None
+    return None
+
+
 def format_grant_board_memo(
     allocation_json: str,
-    scenario_title: str = "Mississippi Delta Post-Closure Intervention Allocation Plan",
+    scenario_title: str = "Intervention Allocation Plan",
     board_context: str = "",
     top_tracts_limit: int = 10,
+    model_eval_json: str = "",
 ) -> dict[str, Any]:
     """Formats an allocation optimization result into a board-ready Markdown memo.
 
     Call this tool after `optimize_intervention_budget` completes whenever the
     planner asks for a grant board justification memo, executive brief, or
-    downloadable allocation report.
+    downloadable allocation report. Pulls live BigQuery ML evaluation metrics,
+    global feature importances, and leakage-audit checks from
+    `get_model_evaluation` (or `model_eval_json` if provided).
 
     Args:
         allocation_json: JSON string returned by `optimize_intervention_budget`
@@ -74,6 +110,8 @@ def format_grant_board_memo(
             deadline, county focus, or board constraints).
         top_tracts_limit: Maximum number of top-ranked funded tracts to show in
             the priority table (clamped between 1 and 25).
+        model_eval_json: Optional JSON string returned by `get_model_evaluation`.
+            If omitted, queries live BigQuery ML evaluation metadata.
 
     Returns:
         Dictionary with `status`, `scenario_title`, `memo_markdown`,
@@ -114,13 +152,21 @@ def format_grant_board_memo(
     candidate_count = int(summary.get("candidate_tract_count") or funded_count)
     est_beneficiaries = int(summary.get("estimated_direct_beneficiary_adults") or 0)
 
+    cfg = PlannerConfig.from_env()
+    state_code = str(params.get("state_code") or cfg.state_code)
+    bqml_model_fqn = str(
+        params.get("bqml_model")
+        or f"{cfg.gcp_project}.{cfg.bq_dataset}.checkup_gap_model"
+    )
+    eval_data = _resolve_model_eval(model_eval_json, bqml_model_fqn)
+
     dj_tracts = [t for t in funded_tracts if t.get("double_jeopardy_desert")]
 
     lines: list[str] = [
         f"# {scenario_title}",
         "",
-        f"**State / Track:** {params.get('state_code') or 'MS'} — Track 1 (After a Facility Closure)  ",
-        f"**BigQuery ML Model:** `{params.get('bqml_model') or 'a4i_telehealth.checkup_gap_model'}`",
+        f"**State / Track:** {state_code} — Track 1 (After a Facility Closure)  ",
+        f"**BigQuery ML Model:** `{bqml_model_fqn}`",
         "",
     ]
 
@@ -206,8 +252,10 @@ def format_grant_board_memo(
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
     )
+    unfunded_eq = equity_audit.get("unfunded_candidates") or {}
     for cohort_label, group in (
         ("Funded Portfolio", funded_eq),
+        ("Unfunded Candidates", unfunded_eq),
         ("State Rural Baseline", rural_eq),
         ("All State Tracts", state_eq),
     ):
@@ -226,12 +274,37 @@ def format_grant_board_memo(
     lines.append("")
 
     # 6. Model Honesty & Data Provenance Caveats
-    lines.extend(
-        [
-            "## 6. Model Discipline & Data Provenance Caveats",
-            "- **Model Validation:** `LINEAR_REG` (`l2_reg = 0.5`) achieves realistic 5-fold CV `R^2 = 0.21` (outperforming `BOOSTED_TREE_REGRESSOR` at `R^2 = 0.07`), with zero target leakage (`routine_checkup_within_1yr_pct` excluded) and collinearity removed (`satellite_only_bsl_count` dropped).",
-        ]
-    )
+    lines.append("## 6. Model Discipline & Data Provenance Caveats")
+    if eval_data:
+        metrics_list = eval_data.get("evaluation_metrics") or []
+        if metrics_list:
+            m = metrics_list[0]
+            metric_parts = [
+                f"{k}={v}"
+                for k, v in m.items()
+                if v is not None
+            ]
+            lines.append(
+                f"- **Live `ML.EVALUATE` (`{eval_data.get('model_fqn', bqml_model_fqn)}`):** "
+                + ", ".join(metric_parts)
+            )
+        global_imp = eval_data.get("global_feature_importances") or []
+        if global_imp:
+            top_g = ", ".join(
+                f"`{g.get('feature')}` ({float(g.get('attribution') or 0.0):+.4f})"
+                for g in global_imp[:5]
+            )
+            lines.append(f"- **Top `ML.GLOBAL_EXPLAIN` Drivers:** {top_g}")
+        audit_info = eval_data.get("leakage_and_bias_audit") or {}
+        leak_status = "PASS (leakage-free)" if audit_info.get("leakage_free") else "WARNING (forbidden columns detected)"
+        lines.append(
+            f"- **Leakage & Bias Exclusion Audit:** {leak_status} — {audit_info.get('note', '')}"
+        )
+    else:
+        lines.append(
+            f"- **Model Reference:** `{bqml_model_fqn}` (run `get_model_evaluation` for live `ML.EVALUATE` and `ML.GLOBAL_EXPLAIN` metrics)."
+        )
+
     for caveat in caveats:
         lines.append(f"- {caveat}")
     lines.append("")
