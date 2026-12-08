@@ -252,10 +252,63 @@ with tab_map:
                 st.session_state.view_mode = "manual"
                 st.rerun()
     
+    # Format layer-specific HTML tooltips
+    def _make_closure_tooltip(row):
+        name = row.get("name", "Closed Facility")
+        county = row.get("county", "")
+        ftype = row.get("type", "Hospital / Clinic")
+        year = row.get("year", "")
+        year_str = f" ({year})" if year else ""
+        return (
+            f"<b style='color: #ef4444;'>[CLOSED FACILITY]</b><br/>"
+            f"<b>Name:</b> {name}{year_str}<br/>"
+            f"<b>Type:</b> {ftype}<br/>"
+            f"<b>County:</b> {county}"
+        )
+
+    def _make_safety_net_tooltip(row):
+        name = row.get("name", "Safety-Net Clinic")
+        county = row.get("county", "")
+        ftype = row.get("type", "FQHC / Rural Health Clinic")
+        return (
+            f"<b style='color: #22c55e;'>[ACTIVE SAFETY-NET]</b><br/>"
+            f"<b>Name:</b> {name}<br/>"
+            f"<b>Type:</b> {ftype}<br/>"
+            f"<b>County:</b> {county}"
+        )
+
+    def _make_tract_tooltip(row):
+        geoid = row.get("census_tract_geoid", "")
+        county = row.get("county_name", "")
+        context = row.get("rural_urban_context", "Rural")
+        gap = f"{row.get('predicted_checkup_gap_pct_pts', 0):.2f}"
+        dist_closure = f"{row.get('nearest_closure_km', 0):.1f}"
+        dist_sn = f"{row.get('nearest_safety_net_km', 0):.1f}"
+        interv = row.get("assigned_intervention", "")
+        reason = row.get("triage_reason", "")
+        drivers = row.get("top_drivers", "")
+        return (
+            f"<b style='color: #38bdf8;'>[CENSUS TRACT]</b> {geoid}<br/>"
+            f"<b>County:</b> {county} ({context})<br/>"
+            f"<b>Predicted Gap:</b> +{gap}% pts<br/>"
+            f"<b>Nearest Closure:</b> {dist_closure} km | <b>Safety Net:</b> {dist_sn} km<br/>"
+            f"<b>Intervention:</b> {interv}<br/>"
+            f"<b>Rationale:</b> {reason}<br/>"
+            f"<b>ML Drivers:</b> {drivers}"
+        )
+
+    closures_plot_df = closures_df.copy()
+    closures_plot_df["tooltip_html"] = closures_plot_df.apply(_make_closure_tooltip, axis=1)
+
+    safety_nets_plot_df = safety_nets_df.copy()
+    safety_nets_plot_df["tooltip_html"] = safety_nets_plot_df.apply(_make_safety_net_tooltip, axis=1)
+
+    filtered_tracts["tooltip_html"] = filtered_tracts.apply(_make_tract_tooltip, axis=1)
+
     # Layer 1: Closed facilities (Red pins with halo)
     closure_layer = pdk.Layer(
         "ScatterplotLayer",
-        data=closures_df,
+        data=closures_plot_df,
         get_position=["lon", "lat"],
         get_radius=2200,
         get_fill_color=[220, 38, 38, 220],
@@ -268,7 +321,7 @@ with tab_map:
     # Layer 2: Dynamic Closure Impact Buffers
     closure_buffer_layer = pdk.Layer(
         "ScatterplotLayer",
-        data=closures_df,
+        data=closures_plot_df,
         get_position=["lon", "lat"],
         get_radius=closure_radius_km * 1000,
         get_fill_color=[239, 68, 68, 18],
@@ -280,7 +333,7 @@ with tab_map:
     # Layer 3: Active Safety Net Clinics (Green pins)
     safety_net_layer = pdk.Layer(
         "ScatterplotLayer",
-        data=safety_nets_df,
+        data=safety_nets_plot_df,
         get_position=["lon", "lat"],
         get_radius=1800,
         get_fill_color=[34, 197, 94, 220],
@@ -311,22 +364,15 @@ with tab_map:
     )
 
     tooltip = {
-        "html": """
-        <div style="font-family: sans-serif; font-size: 12px; padding: 4px;">
-            <b>{name}</b>
-            <b>Tract:</b> {census_tract_geoid}<br/>
-            <b>County:</b> {county_name} ({rural_urban})<br/>
-            <b>Predicted Gap:</b> +{predicted_checkup_gap_pct_pts}% pts<br/>
-            <b>Nearest Closure:</b> {nearest_closure_km} km<br/>
-            <b>Intervention:</b> {assigned_intervention}<br/>
-            <b>Rationale:</b> {triage_reason}
-        </div>
-        """,
+        "html": "{tooltip_html}",
         "style": {
             "backgroundColor": "#1e293b",
             "color": "#f8fafc",
             "borderRadius": "6px",
-            "boxShadow": "0 4px 6px -1px rgba(0,0,0,0.3)"
+            "boxShadow": "0 4px 6px -1px rgba(0,0,0,0.3)",
+            "fontSize": "12px",
+            "padding": "8px 12px",
+            "lineHeight": "1.4",
         }
     }
 
